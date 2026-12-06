@@ -1,0 +1,11 @@
+# Large or machine-specific: the release download carries engine + renderer; setup.sh makes the rest.
+/engine-devel11/
+/renderer/
+/prefix/
+/prefix-*/
+/build/
+/downloads/
+/logs/
+/icons/
+/dist/
+.DS_Store

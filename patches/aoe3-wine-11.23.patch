@@ -1,0 +1,225 @@
+--- a/dlls/ntdll/unix/signal_x86_64.c
++++ b/dlls/ntdll/unix/signal_x86_64.c
+@@ -2600,10 +2600,30 @@
+     {
+         struct xcontext context;
+ 
++        /* AoE3 setup: a thread suspended while the syscall dispatcher is entering or leaving
++         * runs on the kernel stack, but above the syscall frame. Reporting that kernel-stack
++         * RSP made Chromium's stack sampler (Steam's browser) copy from it up to the TEB stack
++         * base, across unmapped memory, and crash. Report the user-mode registers saved in the
++         * syscall frame instead, as Windows would, and put the real ones back afterwards. */
++        char *kstack = get_kernel_stack( data );
++        BOOL in_dispatcher = (char *)RSP_sig(sigcontext) >= kstack &&
++                             (char *)RSP_sig(sigcontext) < kstack + kernel_stack_size;
++        ULONG64 real_rip = 0, real_rsp = 0, real_rbp = 0;
++
+         save_context( data, &context, sigcontext );
+         context.c.ContextFlags |= CONTEXT_EXCEPTION_REPORTING;
+         if (is_wow64() && context.c.SegCs == cs64_sel) context.c.ContextFlags |= CONTEXT_EXCEPTION_ACTIVE;
++        if (in_dispatcher)
++        {
++            struct syscall_frame *frame = get_syscall_frame( data );
++            real_rip = context.c.Rip; real_rsp = context.c.Rsp; real_rbp = context.c.Rbp;
++            context.c.Rip = frame->rip; context.c.Rsp = frame->rsp; context.c.Rbp = frame->rbp;
++        }
+         wait_suspend( &context.c );
++        if (in_dispatcher)
++        {
++            context.c.Rip = real_rip; context.c.Rsp = real_rsp; context.c.Rbp = real_rbp;
++        }
+         restore_context( data, &context, sigcontext );
+     }
+ }
+@@ -2630,6 +2650,9 @@
+     }
+ #endif
+     handle_syscall_opcode( _sigcontext, data );
++    /* AoE3 fix: restore GSBASE to the TEB before returning into the syscall dispatcher,
++     * which reads the TEB from %gs:0x30 (init_handler switched it to the pthread TSD). */
++    leave_handler( data, sigcontext );
+ }
+ #endif
+ 
+--- a/dlls/ntdll/unix/file.c
++++ b/dlls/ntdll/unix/file.c
+@@ -4050,10 +4050,24 @@
+     ULONG lenA, lenW = attr->ObjectName->Length / sizeof(WCHAR);
+     UNICODE_STRING *orig = attr->ObjectName;
+     NTSTATUS status;
++    /* AoE3 fix: \??\GLOBALROOT is a link to the object root on Windows, so
++     * \??\GLOBALROOT\??\C:\x is just \??\C:\x. Strip the prefix. */
++    static const WCHAR globalrootW[] = {'\\','?','?','\\','G','L','O','B','A','L','R','O','O','T'};
++    UNICODE_STRING globalroot_name;
+ 
+     nt_name->Buffer = NULL;
+     *unix_name_ret = NULL;
+ 
++    if (!attr->RootDirectory && lenW > ARRAY_SIZE(globalrootW) &&
++        attr->ObjectName->Buffer[ARRAY_SIZE(globalrootW)] == '\\' &&
++        !wcsncmp( attr->ObjectName->Buffer, globalrootW, ARRAY_SIZE(globalrootW) ))
++    {
++        lenW -= ARRAY_SIZE(globalrootW);
++        globalroot_name.Buffer = attr->ObjectName->Buffer + ARRAY_SIZE(globalrootW);
++        globalroot_name.Length = globalroot_name.MaximumLength = lenW * sizeof(WCHAR);
++        attr->ObjectName = &globalroot_name;
++    }
++
+     if (!attr->RootDirectory && lenW > ARRAY_SIZE(unix_prefixW) &&
+         !wcsncmp( attr->ObjectName->Buffer, unix_prefixW, ARRAY_SIZE(unix_prefixW) ))
+     {
+@@ -4089,6 +4103,7 @@
+                status, debugstr_us(attr->ObjectName), debugstr_a(*unix_name_ret) );
+     }
+     else TRACE( "%s -> ret %x\n", debugstr_us(orig), status );
++    if (attr->ObjectName == &globalroot_name) attr->ObjectName = orig;
+     return status;
+ }
+ 
+--- a/dlls/ntdll/unix/virtual.c
++++ b/dlls/ntdll/unix/virtual.c
+@@ -4602,6 +4602,24 @@
+         {
+             if ((vprot & VPROT_WRITEWATCH) || is_write_watch_range( page, 1 ))
+                 ret = STATUS_SUCCESS;
++#if defined(__APPLE__) && defined(__x86_64__)
++            /* AoE3 setup: under Rosetta a write to x86 code that has been executed can
++             * fault even though the page is writable for Windows (self-modifying code,
++             * e.g. AoE3's copy protection). Re-apply the protection and retry; Windows
++             * would never report this write. A bounded retry count avoids a fault loop. */
++            else if (ret == STATUS_ACCESS_VIOLATION)
++            {
++                static __thread void *last_page;
++                static __thread unsigned int retries;
++                if (page != last_page) { last_page = page; retries = 0; }
++                if (retries++ < 16)
++                {
++                    WARN( "retrying write fault on writable page %p (addr %p)\n", page, addr );
++                    mprotect_range( page, host_page_size, 0, 0 );
++                    ret = STATUS_SUCCESS;
++                }
++            }
++#endif
+         }
+     }
+     else if (err == EXCEPTION_EXECUTE_FAULT)
+--- a/dlls/winemac.drv/macdrv.h
++++ b/dlls/winemac.drv/macdrv.h
+@@ -243,6 +243,7 @@
+     unsigned int        per_pixel_alpha : 1;    /* is window using per-pixel alpha? */
+     unsigned int        minimized : 1;          /* is window minimized? */
+     unsigned int        fullscreen : 1;         /* is the window visible rect fullscreen? (unrelated to native AppKit/Cocoa fullscreen) */
++    unsigned int        dxmt_view : 1;          /* AoE3 setup: client_view hosts a DXMT Metal view; keep it shown */
+ };
+ 
+ struct macdrv_client_surface
+--- a/dlls/winemac.drv/surface.c
++++ b/dlls/winemac.drv/surface.c
+@@ -178,7 +178,9 @@
+      * content in the window_surface */
+     if ((data = get_win_data(window_surface->hwnd)))
+     {
+-        if (data->client_view)
++        /* AoE3 setup: DXMT draws into a Metal view inside client_view and never calls
++         * present(), so hiding it here would leave the window black. */
++        if (data->client_view && !data->dxmt_view)
+         {
+             macdrv_set_view_hidden(data->client_view, TRUE);
+             data->client_view = NULL;
+--- a/dlls/winemac.drv/window.c
++++ b/dlls/winemac.drv/window.c
+@@ -2187,4 +2187,94 @@
+     pthread_mutexattr_settype(&attr, PTHREAD_MUTEX_RECURSIVE);
+     pthread_mutex_init(&win_data_mutex, &attr);
+     pthread_mutexattr_destroy(&attr);
++}
++
++/***********************************************************************
++ *           macdrv_functions  (AoE3 setup: DXMT compatibility)
++ *
++ * DXMT's winemetal.so looks this table up with dlsym() to create a Metal
++ * view for a window. CrossOver-derived Wine exports it; upstream does not.
++ * DXMT expects an older macdrv_win_data layout, so get_win_data hands out
++ * a small compatible copy that release_win_data frees again.
++ */
++struct dxmt_compat_win_data
++{
++    HWND                     hwnd;
++    void                    *cocoa_window;
++    void                    *cocoa_view;
++    void                    *client_cocoa_view;
++    struct macdrv_win_data  *real;
++};
++
++static struct dxmt_compat_win_data *dxmt_get_win_data(HWND hwnd)
++{
++    struct macdrv_win_data *data = get_win_data(hwnd);
++    struct dxmt_compat_win_data *compat;
++
++    if (!data) return NULL;
++    if (!data->client_view)
++    {
++        /* Wine 11 only creates a client view for GL/Vulkan client surfaces;
++         * create one so DXMT has a view to attach its Metal layer to. */
++        release_win_data(data);
++        macdrv_CreateClientSurface(hwnd, 0, FALSE);
++        if (!(data = get_win_data(hwnd))) return NULL;
++        TRACE("created client view %p for DXMT on hwnd %p\n", data->client_view, hwnd);
++    }
++    if (data->client_view)
++    {
++        data->dxmt_view = 1;
++        macdrv_set_view_hidden(data->client_view, FALSE);
++    }
++    if (!(compat = calloc(1, sizeof(*compat))))
++    {
++        release_win_data(data);
++        return NULL;
++    }
++    compat->hwnd = data->hwnd;
++    compat->cocoa_window = data->cocoa_window;
++    compat->cocoa_view = data->client_view;
++    compat->client_cocoa_view = data->client_view;
++    compat->real = data;
++    return compat;
+ }
++
++static void dxmt_release_win_data(struct dxmt_compat_win_data *compat)
++{
++    if (!compat) return;
++    release_win_data(compat->real);
++    free(compat);
++}
++
++static void *dxmt_get_cocoa_window(HWND hwnd, BOOL require_on_screen)
++{
++    return macdrv_get_cocoa_window(hwnd, require_on_screen);
++}
++
++extern void OnMainThread(dispatch_block_t block);
++
++__attribute__((visibility("default"))) const struct
++{
++    void *init_display_devices;
++    void *get_win_data;
++    void *release_win_data;
++    void *get_cocoa_window;
++    void *create_metal_device;
++    void *release_metal_device;
++    void *view_create_metal_view;
++    void *view_get_metal_layer;
++    void *view_release_metal_view;
++    void *on_main_thread;
++} macdrv_functions =
++{
++    NULL,
++    (void *)dxmt_get_win_data,
++    (void *)dxmt_release_win_data,
++    (void *)dxmt_get_cocoa_window,
++    (void *)macdrv_create_metal_device,
++    (void *)macdrv_release_metal_device,
++    (void *)macdrv_view_create_metal_view,
++    (void *)macdrv_view_get_metal_layer,
++    (void *)macdrv_view_release_metal_view,
++    (void *)OnMainThread,
++};

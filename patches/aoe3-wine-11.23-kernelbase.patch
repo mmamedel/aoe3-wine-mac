@@ -1,0 +1,37 @@
+--- a/dlls/kernelbase/process.c
++++ b/dlls/kernelbase/process.c
+@@ -578,6 +578,34 @@
+ 
+     info->hThread = info->hProcess = 0;
+     info->dwProcessId = info->dwThreadId = 0;
++
++    /* AoE3 setup (as Proton and CrossOver do): Steam's Chromium paints its windows from a
++     * separate GPU/compositor process, which the macOS driver can't show in another process's
++     * window (Steam stays black). Run that work inside the browser process instead. */
++    if (wcsstr( app_name, L"steamwebhelper.exe" ) && !wcsstr( tidy_cmdline, L"--type=" ) &&
++        !wcsstr( tidy_cmdline, L"--in-process-gpu" ))
++    {
++        /* WINE_STEAMWEBHELPER_ARGS replaces the default extra arguments */
++        static const WCHAR defaultW[] = L"--in-process-gpu --no-sandbox --disable-gpu --disable-gpu-compositing --disable-software-rasterizer";
++        WCHAR extraW[512];
++        SIZE_T len;
++        DWORD got;
++        WCHAR *new_cmdline;
++
++        got = GetEnvironmentVariableW( L"WINE_STEAMWEBHELPER_ARGS", extraW, ARRAY_SIZE(extraW) );
++        if (!got || got >= ARRAY_SIZE(extraW)) lstrcpyW( extraW, defaultW );
++        len = lstrlenW( tidy_cmdline ) + 1 + lstrlenW( extraW ) + 1;
++        new_cmdline = RtlAllocateHeap( GetProcessHeap(), 0, len * sizeof(WCHAR) );
++        if (new_cmdline)
++        {
++            lstrcpyW( new_cmdline, tidy_cmdline );
++            lstrcatW( new_cmdline, L" " );
++            lstrcatW( new_cmdline, extraW );
++            if (tidy_cmdline != cmd_line) HeapFree( GetProcessHeap(), 0, tidy_cmdline );
++            tidy_cmdline = new_cmdline;
++            TRACE( "steamwebhelper cmdline %s\n", debugstr_w(tidy_cmdline) );
++        }
++    }
+ 
+     if (!(params = create_process_params( app_name, tidy_cmdline, cur_dir, env, flags, startup_info )))
+     {
