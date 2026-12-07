@@ -13,4 +13,6 @@ export WINEDLLOVERRIDES="winemenubuilder.exe=d"
 # Graphics: DXMT (DirectX 11 -> Metal) is installed inside the engine by patches/rebuild.sh.
 # Steam's browser (steamwebhelper.exe) gets these extra Chromium flags from our patched kernelbase.dll.
 # Without --in-process-gpu Chromium paints from another process and the window stays black on macOS.
-export WINE_STEAMWEBHELPER_ARGS="--in-process-gpu --no-sandbox --disable-gpu --disable-gpu-compositing --disable-software-rasterizer"
+# --use-cmd-decoder=passthrough: a voice chat asks for a GL context; without it Chromium falls back to a
+# decoder Steam's build leaves out and the whole browser aborts (FATAL gles2_cmd_decoder.cc).
+export WINE_STEAMWEBHELPER_ARGS="--in-process-gpu --no-sandbox --disable-gpu --disable-gpu-compositing --disable-software-rasterizer --use-cmd-decoder=passthrough"
