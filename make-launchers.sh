@@ -18,6 +18,7 @@ make() { # <app name> <bundle id> <script> <icon>
 <key>CFBundleIconFile</key><string>icon</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>LSUIElement</key><true/>
+<key>NSMicrophoneUsageDescription</key><string>Steam voice chat and in-game voice use your microphone.</string>
 </dict></plist>
 PL
   codesign -f -s - "$A" 2>/dev/null; touch "$A"; echo "made $A"

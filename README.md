@@ -122,17 +122,22 @@ deliberate illegal instructions that its own exception handler deals with.
 10. Under Rosetta Wine reports a 1 GHz CPU, which makes the game show a "below
    minimum specs" dialog. `steam.sh` sets the registry `~MHz` to 3200 at start.
 
-11. **Joining a Steam voice chat killed Steam's browser.** A WebRTC call asks for a GL context;
-   with GL disabled Chromium falls back to its "validating" command decoder, which Steam's build
-   leaves out, and aborts (`FATAL gles2_cmd_decoder.cc: Validating command decoder is not
-   supported`). With `--in-process-gpu` that abort takes the whole browser down. *(Fixed by
-   `--use-cmd-decoder=passthrough` in `WINE_STEAMWEBHELPER_ARGS`: the request is refused
-   cleanly and the call works.)*
+11. **Steam's browser crashed at random: at start-up, while the friends list loaded, and on
+   joining voice chat.** Turning GL off (`--disable-gpu`) leaves Chromium without a GL context, yet
+   its pages still ask for one (canvases, WebGL, WebRTC). It then falls back to a "validating"
+   decoder that Steam's build leaves out and aborts (`FATAL gles2_cmd_decoder.cc: Validating
+   command decoder is not supported`, logged by Wine as exception 0x80000003). With
+   `--in-process-gpu` that abort takes the whole browser down. *(Fixed by doing what CrossOver
+   does: GL stays on and runs on Direct3D 11 (`--use-angle=d3d11`), which DXMT turns into Metal.
+   Software compositing stays (`--disable-gpu-compositing`).)*
+12. **The microphone was silent** when Steam was started from the /Applications launchers: macOS
+   gives the microphone to the app that started Steam, and the launchers didn't declare it.
+   *(`make-launchers.sh` adds `NSMicrophoneUsageDescription`, so macOS asks once.)*
 
 Also: `ROSETTA_ADVERTISE_AVX=1` (in `env.sh`, as CrossOver does), and the Steam
 **in-game overlay** is turned off (Steam was shutting itself down with "stalled
-cross-thread pipe"). Steam's browser draws in software (`--disable-gpu`, set through
-`WINE_STEAMWEBHELPER_ARGS`); the Steam GPU setting no longer matters.
+cross-thread pipe"). Steam's browser draws through DXMT
+(`--use-angle=d3d11`, set through `WINE_STEAMWEBHELPER_ARGS`); the Steam GPU setting no longer matters.
 
 ### Graphics
 
