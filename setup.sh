@@ -34,6 +34,13 @@ if [[ ! -f "$E/.aoe3-patched" ]]; then
   patches/rebuild.sh $WINEVER
 fi
 
+# Microphone (Steam voice chat): macOS asks on behalf of Wine's own app, Wine Devel.app. It refuses without
+# asking unless that app says why it wants the mic and carries a valid (here: local, ad hoc) signature.
+A="$E/Wine Devel.app"
+/usr/libexec/PlistBuddy -c "Add :NSMicrophoneUsageDescription string Steam voice chat and in-game voice use your microphone." \
+  "$A/Contents/Info.plist" 2>/dev/null || true
+codesign -f -s - "$A" 2>/dev/null || true
+
 source "$H/env.sh"
 mkdir -p logs
 

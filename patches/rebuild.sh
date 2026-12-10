@@ -92,5 +92,11 @@ for a in x86_64-windows i386-windows x86_64-unix; do
   done
 done
 codesign -s - -f "$W/x86_64-unix/winemetal.so"
+# Microphone: macOS asks on behalf of Wine Devel.app, and refuses without asking unless the app has a
+# usage string and a valid signature. Replacing files above breaks the signature, so sign it again.
+A="$HOME_DIR/engine-devel11/Wine Devel.app"
+/usr/libexec/PlistBuddy -c "Add :NSMicrophoneUsageDescription string Steam voice chat and in-game voice use your microphone." \
+  "$A/Contents/Info.plist" 2>/dev/null || true
+codesign -f -s - "$A"
 touch "$HOME_DIR/engine-devel11/.aoe3-patched"   # setup.sh checks this
 echo "Done: patched Wine $VER + DXMT from $S installed in $ENGINE"

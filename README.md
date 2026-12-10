@@ -64,6 +64,9 @@ https://github.com/3Shain/dxmt and in CodeWeavers' CrossOver source download.
   before starting it again. Don't run Mac Steam or CrossOver's Steam with the same
   account at the same time ("Session Replaced").
 - If Steam's Store tab is blank, click **Library**.
+- Voice chat: the first time, macOS asks whether **Wine Devel** may use the microphone; allow it and
+  restart Steam. If the level meter stays flat, choose your microphone in Steam's **Settings > Voice**:
+  "Default" follows the Mac's default input, and a MacBook's built-in mic is silent with the lid closed.
 
 ## Layout
 
@@ -130,9 +133,11 @@ deliberate illegal instructions that its own exception handler deals with.
    `--in-process-gpu` that abort takes the whole browser down. *(Fixed by doing what CrossOver
    does: GL stays on and runs on Direct3D 11 (`--use-angle=d3d11`), which DXMT turns into Metal.
    Software compositing stays (`--disable-gpu-compositing`).)*
-12. **The microphone was silent** when Steam was started from the /Applications launchers: macOS
-   gives the microphone to the app that started Steam, and the launchers didn't declare it.
-   *(`make-launchers.sh` adds `NSMicrophoneUsageDescription`, so macOS asks once.)*
+12. **The microphone was silent in Steam voice chat.** macOS asks for the microphone on behalf of
+   Wine's own app, `engine-devel11/Wine Devel.app`. Gcenx's build has no microphone usage string and no
+   valid signature, so macOS refused without asking, and Wine recorded silence. *(`setup.sh` and
+   `patches/rebuild.sh` add `NSMicrophoneUsageDescription` to that app and sign it locally (ad hoc).
+   macOS then asks once for "Wine Devel"; click Allow, then restart Steam.)*
 
 Also: `ROSETTA_ADVERTISE_AVX=1` (in `env.sh`, as CrossOver does), and the Steam
 **in-game overlay** is turned off (Steam was shutting itself down with "stalled
